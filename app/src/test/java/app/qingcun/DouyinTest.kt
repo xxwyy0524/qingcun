@@ -43,9 +43,9 @@ class DouyinTest {
         assertEquals("https://p1.douyinpic.com/image",v.cover)
         assertEquals(55000L,v.duration)
         assertEquals(address.replace("/playwm/", "/play/"), v.source.url)
-        assertEquals("540P", v.source.quality)
+        assertEquals("分辨率未知", v.source.quality)
     }
-    @Test fun doNotInferOrOverrideRatio() {
+    @Test fun parsingKeepsTheDefaultForFallback() {
         for (query in listOf("video_id=a", "ratio=origin", "ratio=2160p", "ratio=360p")) {
             val url = "https://aweme.snssdk.com/aweme/v1/play/?$query"
             val other = "https://v1.douyinvod.com/file.mp4?ratio=1080p"
@@ -55,7 +55,7 @@ class DouyinTest {
     @Test fun directMediaAddressIsUnchanged() {
         val url = "https://v1.douyinvod.com/a.mp4?token=playwm&key=%2F"
         assertEquals(url, (Douyin.parse(html(item.replace(address, url)), id) as Video).source.url)
-        assertEquals("链接画质", (Douyin.parse(html(item.replace(address, url)), id) as Video).source.quality)
+        assertEquals("分辨率未知", (Douyin.parse(html(item.replace(address, url)), id) as Video).source.quality)
     }
     @Test fun noFallbackToSynthesizedPlayback() {
         for (url in listOf("", "https://bad.example/file.mp4")) {

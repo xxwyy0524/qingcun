@@ -95,10 +95,15 @@ class SaverModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun start(video: Video) {
-        progress = Progress(total = video.source.size)
         launchSave(true) {
-            withContext(Dispatchers.IO) { library.download(video, { paused }) { progress = it } }
-            "视频已保存至相册 · 轻存"
+            val saved = saveBest(video) { source ->
+                val current = video.copy(source = source,
+                    alternatives = (listOf(video.source) + video.alternatives).filterNot { it == source })
+                details = current
+                progress = Progress(total = source.size)
+                withContext(Dispatchers.IO) { library.download(current, { paused }) { progress = it } }
+            }
+            "已保存至相册 · " + saved.quality
         }
     }
 

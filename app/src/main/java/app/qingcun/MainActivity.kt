@@ -151,7 +151,7 @@ private fun App(m: SaverModel) {
                 Spacer(Modifier.height(24.dp))
                 Heading("怎么保存？", size = 19)
                 Spacer(Modifier.height(12.dp))
-                Text("在抖音点「分享」并复制链接，回到轻存粘贴解析。视频按链接画质保存，图集可以单张或整组保存。",
+                Text("在抖音点「分享」并复制链接，回到轻存粘贴解析。视频自动选择可下载的最高画质，图集可以单张或整组保存。",
                     color = secondary, lineHeight = 25.sp)
                 Spacer(Modifier.height(18.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {

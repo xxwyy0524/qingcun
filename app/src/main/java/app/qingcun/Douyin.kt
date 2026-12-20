@@ -22,7 +22,7 @@ data class Photo(val urls: List<String>)
 data class Album(override val title: String, override val author: String, val photos: List<Photo>) : Post
 data class Video(
     override val title: String, override val author: String, val cover: String?,
-    val duration: Long, val source: Source
+    val duration: Long, val source: Source, val alternatives: List<Source> = emptyList()
 ) : Post
 
 class Problem(message: String) : IOException(message)
@@ -57,7 +57,7 @@ object Douyin {
         }
 
     fun link(text: String): HttpUrl {
-        for (match in links.findAll(text.take(16384))) {
+        for (match in links.findAll(text.take(16384).replace("\\://", "://"))) {
             val url = match.value.trimEnd('.').toHttpUrl().newBuilder().scheme("https").port(443).build()
             if (id(url) != null) return url
             if (url.host == "v.douyin.com" && short.matches(url.encodedPath)) return url
@@ -66,12 +66,14 @@ object Douyin {
     }
 
     // Check each redirect before sending a request, including the jump to the video CDN.
-    fun open(start: HttpUrl, media: Boolean, range: String? = null): Response {
+    private val probeClient = client.newBuilder().callTimeout(9, TimeUnit.SECONDS).build()
+
+    fun open(start: HttpUrl, media: Boolean, range: String? = null, probe: Boolean = false): Response {
         var url = start
         repeat(7) {
             val req = Request.Builder().url(checkUrl(url, media))
             if (range != null) req.header("Range", range)
-            val response = client.newCall(req.build()).execute()
+            val response = (if (probe) probeClient else client).newCall(req.build()).execute()
             if (response.isSuccessful) return response
             response.use {
                 if (range != null && it.code in listOf(400, 416, 501)) throw RangeRejected()
@@ -112,18 +114,26 @@ object Douyin {
         val video = item.getAsJsonObject("video") ?: throw Problem("作品没有视频")
         val cover = video.getAsJsonObject("cover")?.getAsJsonArray("url_list")
             ?.firstNotNullOfOrNull { runCatching { checkUrl(it.asString.toHttpUrl(), true).toString() }.getOrNull() }
-        val address = video.get("play_addr")?.takeIf { it.isJsonObject }?.asJsonObject
-            ?.get("url_list")?.takeIf { it.isJsonArray }?.asJsonArray?.firstOrNull()
-            ?.takeIf { it.isJsonPrimitive }?.asString?.toHttpUrlOrNull()
-            ?: throw Problem("分享页没有提供可用的播放地址，请重新分享视频")
-        // Preserve the page's first rendition and its complete query, including an absent ratio.
-        val original = checkUrl(address, true)
-        val playback = if (original.encodedPath.trimEnd('/') == "/aweme/v1/playwm")
-            original.newBuilder().setPathSegment(2, "play").build() else original
-        val label = original.queryParameter("ratio")?.uppercase()
-            ?.takeIf { it.matches(Regex("[0-9]{2,5}P")) } ?: "链接画质"
+        val addresses = buildList {
+            addAll(playbackUrls(video))
+            video.get("bit_rate")?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.filter { it.isJsonObject }?.forEach { addAll(playbackUrls(it.asJsonObject).take(1)) }
+        }.distinct().take(8)
+        val first = addresses.firstOrNull() ?: throw Problem("分享页没有提供可用的播放地址，请重新分享视频")
         return Video(item.string("desc").ifBlank { "抖音视频" }, author, cover,
-            video.get("duration")?.asLong ?: 0, Source(label, playback.toString(), -1))
+            video.get("duration")?.asLong ?: 0, first, addresses.drop(1))
+    }
+
+    private fun playbackUrls(video: JsonObject): List<Source> {
+        val urls = video.get("play_addr")?.takeIf { it.isJsonObject }?.asJsonObject
+            ?.get("url_list")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
+        return urls.mapNotNull { entry ->
+            val address = entry.takeIf { it.isJsonPrimitive }?.asString?.toHttpUrlOrNull() ?: return@mapNotNull null
+            val original = try { checkUrl(address, true) } catch (_: Problem) { return@mapNotNull null }
+            val playback = if (original.encodedPath.trimEnd('/') == "/aweme/v1/playwm")
+                original.newBuilder().setPathSegment(2, "play").build() else original
+            Source("分辨率未知", playback.toString(), -1)
+        }
     }
 
     private fun JsonObject.string(field: String) = get(field)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
@@ -155,7 +165,7 @@ object Douyin {
         return null
     }
 
-    fun resolve(text: String): Post {
+    suspend fun resolve(text: String): Post {
         val start = link(text)
         val canonical = id(start)?.let {
             if (start.encodedPath.startsWith("/share/video/")) start
@@ -169,15 +179,6 @@ object Douyin {
             parse(body.string(), current)
         }
         if (video !is Video) return video
-        val probe = try { open(video.source.url.toHttpUrl(), true, "bytes=0-262143") }
-            catch (_: RangeRejected) { open(video.source.url.toHttpUrl(), true) }
-        return probe.use {
-            val size = verifyVideo(it)
-            val actual = quality(it.peekBody(262144).bytes())
-            val ranges = it.code == 206 && size > 0 && it.header("Content-Range")
-                .orEmpty().startsWith("bytes 0-")
-            video.copy(source = Source(actual ?: video.source.quality, it.request.url.toString(), size,
-                ranges, it.header("ETag")?.takeIf { tag -> !tag.startsWith("W/") }))
-        }
+        return Renditions.best(video)
     }
 }

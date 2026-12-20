@@ -104,28 +104,28 @@ class Transfer(private val source: Source, private val paused: () -> Boolean,
             ready()
             val range = if (whole && offset == 0L) null else "bytes=" + offset + "-" + (end - 1)
             try {
-                request(range).use { response ->
+                fromSource { request(range) }.use { response ->
                     if (range != null && (response.code != 206 ||
                         response.header("Content-Range") != "bytes " + offset + "-" + (end - 1) + "/" + source.size))
                         throw RetrySingle()
                     val tag = response.header("ETag")
                     if (source.etag != null && tag != null && tag != source.etag)
-                        throw Problem("视频已更新，请重新解析")
-                    val body = response.body ?: throw IOException("empty response")
+                        throw SourceUnavailable(IOException("视频已更新，请重新解析"))
+                    val body = response.body ?: throw SourceUnavailable(IOException("empty response"))
                     if (offset == 0L) {
-                        val length = Douyin.verifyVideo(response)
+                        val length = fromSource { Douyin.verifyVideo(response) }
                         if (source.size > 0 && length > 0 && source.size != length)
-                            throw Problem("视频已更新，请重新解析")
+                            throw SourceUnavailable(IOException("视频已更新，请重新解析"))
                     }
                     val input = body.byteStream()
                     while (end < 0 || offset < end) {
                         currentCoroutineContext().ensureActive()
                         if (paused() && canResume) break
                         if (paused()) ready()
-                        val n = input.read(data)
+                        val n = fromSource { input.read(data) }
                         if (n < 0) {
                             if (end < 0) return
-                            throw IOException("short read")
+                            throw SourceUnavailable(IOException("short read"))
                         }
                         if (end >= 0 && n > end - offset) throw RetrySingle()
                         buffer.clear()
@@ -141,7 +141,7 @@ class Transfer(private val source: Source, private val paused: () -> Boolean,
             } catch (e: IOException) {
                 currentCoroutineContext().ensureActive()
                 if (e is RangeRejected && range != null) throw RetrySingle()
-                if (e is RetrySingle || e is Problem || ++attempts > 2) throw e
+                if (e !is SourceUnavailable || e.cause is Problem || ++attempts > 2) throw e
                 reduce.set(true)
                 if (!canResume) {
                     offset = 0
@@ -151,5 +151,13 @@ class Transfer(private val source: Source, private val paused: () -> Boolean,
                 delay(attempts * 350L)
             }
         }
+    }
+
+    private inline fun <T> fromSource(action: () -> T): T = try {
+        action()
+    } catch (e: RangeRejected) {
+        throw e
+    } catch (e: IOException) {
+        throw SourceUnavailable(e)
     }
 }
