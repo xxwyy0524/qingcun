@@ -4,7 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
-import android.util.Size
+import androidx.compose.foundation.pager.*
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -35,8 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import coil.compose.AsyncImage
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToLong
 
@@ -66,14 +67,10 @@ class MainActivity : ComponentActivity() {
         readShare(intent)
     }
 
-    override fun onResume() {
-        super.onResume()
-        model.refresh()
-    }
-
     private fun readShare(intent: Intent) {
         if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let { model.accept(it.toString()) }
+            setIntent(Intent(this, MainActivity::class.java))
         }
     }
 }
@@ -104,9 +101,7 @@ private const val download = "M12,3 V15 M7,10 L12,15 L17,10 M4,16 V20 H20 V16"
 private const val link = "M9,15 L15,9 M10,6 L12,4 A5.65,5.65 0,0 1,20 12 L18,14 M14,18 L12,20 A5.65,5.65 0,0 1,4 12 L6,10"
 private const val paste = "M6,17 H4 V5 H8 M16,5 H20 V9 M8,3 H16 V7 H8 Z M9,11 H21 V22 H9 Z"
 private const val photo = "M3,4 H21 V20 H3 Z M3,16 L9,10 L14,15 L17,12 L21,16 M16,8 h1"
-private const val home = "M3,10 L12,3 L21,10 V21 H15 V14 H9 V21 H3 Z"
 private const val pause = "M9,6 V18 M15,6 V18"
-private const val more = "M5,12 h0.6 M12,12 h0.6 M19,12 h0.6"
 
 @Composable
 private fun Glyph(data: String, size: Int = 22, tint: Color = LocalContentColor.current) {
@@ -115,7 +110,7 @@ private fun Glyph(data: String, size: Int = 22, tint: Color = LocalContentColor.
         val scale = this.size.width / 24
         drawContext.canvas.save()
         drawContext.canvas.scale(scale, scale)
-        drawPath(path, tint, style = Stroke(if (data == more || data == pause) 3f else 2f,
+        drawPath(path, tint, style = Stroke(if (data == pause) 3f else 2f,
             cap = StrokeCap.Round, join = StrokeJoin.Round))
         drawContext.canvas.restore()
     }
@@ -140,65 +135,31 @@ private fun Primary(text: String, glyph: String, busy: Boolean = false, action: 
 @Composable
 private fun App(m: SaverModel) {
     var settings by remember { mutableStateOf(false) }
-    BackHandler(m.page == Screen.Home && m.task != null) {
-        m.page = Screen.Downloads
-        m.notifyUser("下载尚未完成，请保持应用打开，或点取消下载")
+    BackHandler(m.details != null || m.loading) {
+        if (m.busy) m.notifyUser("请先完成或取消当前下载")
+        else m.accept(if (m.loading) m.text else "")
     }
-    BackHandler(m.page != Screen.Home || m.loading) {
-        if (m.loading) m.accept(m.text) else m.page = Screen.Home
-    }
-    Scaffold(
-        modifier = Modifier.imePadding(),
-        bottomBar = {
-            if (m.page != Screen.Details) {
-                Column {
-                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = .6f))
-                    Row(Modifier.fillMaxWidth().navigationBarsPadding()) {
-                        listOf(Screen.Home, Screen.Downloads).forEach { item ->
-                            val active = m.page == item
-                            val tint = if (active) colors.primary else secondary
-                            val first = item == Screen.Home
-                            Column(Modifier.weight(1f).clickable {
-                                if (m.loading) m.accept(m.text)
-                                m.page = item
-                            }.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Glyph(if (first) home else download, 25, tint)
-                                Text(if (first) "首页" else "下载", color = tint, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    ) { padding ->
+    Scaffold(modifier = Modifier.imePadding()) { padding ->
         val main = Modifier.padding(padding).fillMaxSize()
-        when (m.page) {
-            Screen.Home -> Box(main.background(Brush.radialGradient(
+        when (val post = m.details) {
+            null -> Column(main.background(Brush.radialGradient(
                 listOf(colors.primaryContainer, colors.background), center = androidx.compose.ui.geometry.Offset.Zero,
-                radius = with(LocalDensity.current) { 340.dp.toPx() }))) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp, 10.dp, 18.dp, 22.dp)) {
-                    item { Input(m) { settings = true } }
-                    if (m.history.isNotEmpty()) {
-                        item {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Heading("最近保存", modifier = Modifier.weight(1f))
-                                TextButton({ m.page = Screen.Downloads }) {
-                                    Text("全部  ›", color = secondary, fontSize = 16.sp)
-                                }
-                            }
-                        }
-                        savedRows(m, m.history.take(3))
-                    } else item {
-                        Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Glyph(download, 42, colors.outlineVariant)
-                            Spacer(Modifier.height(12.dp))
-                            Text("保存的视频会显示在这里", color = secondary, fontSize = 15.sp)
-                        }
-                    }
+                radius = with(LocalDensity.current) { 340.dp.toPx() }
+            )).verticalScroll(rememberScrollState()).padding(18.dp, 10.dp)) {
+                Input(m) { settings = true }
+                HorizontalDivider(color = colors.outlineVariant.copy(alpha = .6f))
+                Spacer(Modifier.height(24.dp))
+                Heading("怎么保存？", size = 19)
+                Spacer(Modifier.height(12.dp))
+                Text("在抖音点「分享」并复制链接，回到轻存粘贴解析。视频按链接画质保存，图集可以单张或整组保存。",
+                    color = secondary, lineHeight = 25.sp)
+                Spacer(Modifier.height(18.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Glyph(download, 18, colors.primary)
+                    Text("  文件存入系统相册，应用不保留下载记录", fontSize = 14.sp, color = secondary)
                 }
             }
-            Screen.Details -> Details(m, main)
-            Screen.Downloads -> Downloads(m, main)
+            else -> Details(m, post, main)
         }
     }
     if (settings) AlertDialog(onDismissRequest = { settings = false }, title = { Heading("设置") },
@@ -213,12 +174,8 @@ private fun App(m: SaverModel) {
             }
             HorizontalDivider()
             Spacer(Modifier.height(18.dp))
-            Text("视频保存至 Movies/轻存\n封面保存至 Pictures/轻存\n\n仅保存自己创作或获准保存的作品。原片内的文字和标志会保留。", color = secondary)
+            Text("视频保存至 Movies/轻存\n图片和封面保存至 Pictures/轻存\n\n仅保存自己创作或获准保存的作品。原片内的文字和标志会保留。", color = secondary)
         } }, confirmButton = { TextButton({ settings = false }) { Text("完成") } })
-    if (m.duplicate) AlertDialog(onDismissRequest = { m.duplicate = false },
-        title = { Heading("这个视频已经保存过") },
-        confirmButton = { TextButton({ m.start(true) }) { Text("再保存一份") } },
-        dismissButton = { TextButton({ m.duplicate = false; m.page = Screen.Downloads }) { Text("查看下载") } })
     m.player?.let { Player(it) { m.player = null } }
 }
 
@@ -238,7 +195,7 @@ private fun Input(m: SaverModel, settings: () -> Unit) {
     Column(Modifier.fillMaxWidth().clip(rounded).background(colors.surface)
         .border(1.dp, colors.outlineVariant, rounded)) {
         TextField(m.text, { m.text = it.take(16384); m.error = "" },
-            Modifier.fillMaxWidth(), placeholder = { Text("粘贴抖音分享文案或视频链接", color = secondary) },
+            Modifier.fillMaxWidth(), placeholder = { Text("粘贴抖音视频或图文分享链接", color = secondary) },
             minLines = 3, maxLines = 5, readOnly = m.loading,
             textStyle = TextStyle(fontSize = 17.sp, lineHeight = 26.sp),
             colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent,
@@ -258,7 +215,7 @@ private fun Input(m: SaverModel, settings: () -> Unit) {
         }
     }
     Spacer(Modifier.height(16.dp))
-    Primary(if (m.loading) "正在获取视频…" else "解析视频", link, m.loading) {
+    Primary(if (m.loading) "正在解析…" else "解析链接", link, m.loading) {
         focus.clearFocus()
         m.parse()
     }
@@ -267,89 +224,101 @@ private fun Input(m: SaverModel, settings: () -> Unit) {
 }
 
 @Composable
-private fun Details(m: SaverModel, modifier: Modifier) {
-    val video = m.details ?: return
+private fun RemoteImage(url: String?, modifier: Modifier, scale: ContentScale, label: String) {
+    val context = LocalContext.current
+    val request = remember(url, context) {
+        ImageRequest.Builder(context).data(url).diskCachePolicy(CachePolicy.DISABLED).build()
+    }
+    AsyncImage(request, label, modifier, contentScale = scale)
+}
+
+@Composable
+private fun Details(m: SaverModel, post: Post, modifier: Modifier) {
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    val album = post as? Album
+    val count = album?.photos?.size ?: 1
+    val pager = rememberPagerState(pageCount = { count })
+    val scope = rememberCoroutineScope()
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         Box(Modifier.fillMaxWidth().height(62.dp), contentAlignment = Alignment.Center) {
-            IconButton({ m.page = Screen.Home }, Modifier.align(Alignment.CenterStart)) {
+            IconButton({ m.accept("") }, Modifier.align(Alignment.CenterStart)) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回")
             }
-            Heading("视频详情", size = 21)
+            Heading(if (album == null) "视频详情" else "图集详情", size = 21)
+            if (album != null) Text("${pager.currentPage + 1} / $count", Modifier.align(Alignment.CenterEnd), color = secondary)
         }
-        Box(Modifier.fillMaxWidth().aspectRatio(4f/3f).clip(rounded).background(Color(0xFF151A25))
-            .clickable { m.player = Uri.parse(video.source.url) }) {
-            AsyncImage(video.cover, "视频封面", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            Icon(Icons.Rounded.PlayArrow, "预览视频", Modifier.align(Alignment.Center).size(62.dp)
-                .background(Color.Black.copy(alpha = .45f), CircleShape)
-                .border(2.dp, Color.White, CircleShape).padding(10.dp), tint = Color.White)
-            Text(duration(video.duration), Modifier.align(Alignment.BottomEnd).padding(10.dp)
-                .background(Color.Black.copy(alpha = .67f), CircleShape).padding(horizontal = 9.dp, vertical = 2.dp),
-                color = Color.White, fontSize = 15.sp)
+        if (album != null) {
+            val previews = rememberLazyListState()
+            LaunchedEffect(pager.currentPage) {
+                previews.animateScrollToItem((pager.currentPage - 2).coerceAtLeast(0))
+            }
+            val height = (LocalConfiguration.current.screenHeightDp * .44f).coerceIn(220f, 490f).dp
+            HorizontalPager(pager, Modifier.fillMaxWidth().height(height).clip(rounded).background(colors.surfaceVariant)) { i ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    RemoteImage(album.photos[i].urls.first(), Modifier.fillMaxSize(), ContentScale.Fit, "第 ${i+1} 张")
+                }
+            }
+            if (count > 1) LazyRow(Modifier.padding(top = 12.dp).fillMaxWidth(), state = previews,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(count) { i ->
+                    val outline = if (pager.currentPage == i) colors.primary else Color.Transparent
+                    RemoteImage(album.photos[i].urls.first(), Modifier.size(54.dp).clip(RoundedCornerShape(9.dp))
+                        .clickable { scope.launch { pager.scrollToPage(i) } }
+                        .border(2.dp, outline, RoundedCornerShape(9.dp)), ContentScale.Crop, "查看第 ${i+1} 张")
+                }
+            }
+        } else if (post is Video) {
+            Box(Modifier.fillMaxWidth().aspectRatio(4f/3f).clip(rounded).background(Color(0xFF151A25))
+                .clickable(enabled = !m.busy) { m.player = Uri.parse(post.source.url) }) {
+                RemoteImage(post.cover, Modifier.fillMaxSize(), ContentScale.Crop, "视频封面")
+                Icon(Icons.Rounded.PlayArrow, "预览视频", Modifier.align(Alignment.Center).size(62.dp)
+                    .background(Color.Black.copy(alpha = .45f), CircleShape)
+                    .border(2.dp, Color.White, CircleShape).padding(10.dp), tint = Color.White)
+                Text(duration(post.duration), Modifier.align(Alignment.BottomEnd).padding(10.dp)
+                    .background(Color.Black.copy(alpha = .67f), CircleShape).padding(horizontal = 9.dp, vertical = 2.dp),
+                    color = Color.White, fontSize = 15.sp)
+            }
         }
+        Spacer(Modifier.height(16.dp))
+        Text(post.title, fontSize = if (album == null) 23.sp else 18.sp, fontWeight = FontWeight.Bold,
+            lineHeight = 25.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val info = if (post is Video) "   ·   " + post.source.quality + "   ·   " + mb(post.source.size) else ""
+        Text("@" + post.author + info, Modifier.padding(top = 6.dp), color = secondary, fontSize = 15.sp)
         Spacer(Modifier.height(18.dp))
-        Text(video.title, fontSize = 23.sp, fontWeight = FontWeight.Bold, lineHeight = 30.sp,
-            maxLines = 3, overflow = TextOverflow.Ellipsis)
-        Text("@" + video.author, Modifier.padding(top = 4.dp), color = secondary)
-        Text(video.source.quality + " · " + mb(video.source.size),
-            Modifier.padding(top = 10.dp), color = secondary, fontSize = 15.sp)
-        Spacer(Modifier.height(28.dp))
-        Primary(if (m.task != null) "查看当前下载" else "保存无水印视频", download) { m.start() }
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ m.saveCover() }, Modifier.weight(1f), enabled = !m.coverBusy && video.cover != null) {
-                Glyph(photo, 20, secondary)
-                Text(if (m.coverBusy) " 保存中…" else " 保存封面", color = secondary, fontSize = 16.sp)
-            }
-            VerticalDivider(Modifier.height(20.dp))
-            TextButton({
-                clipboard.setPrimaryClip(ClipData.newPlainText("视频文案", video.title))
-                m.notifyUser("已复制文案")
-            }, Modifier.weight(1f)) {
-                Glyph(paste, 20, secondary)
-                Text(" 复制文案", color = secondary, fontSize = 16.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun Thumb(file: Saved, modifier: Modifier) {
-    val context = LocalContext.current
-    var image by remember(file.uri) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(file.uri) {
-        image = withContext(Dispatchers.IO) {
-            runCatching { context.contentResolver.loadThumbnail(file.uri, Size(360, 204), null).asImageBitmap() }.getOrNull()
-        }
-    }
-    Box(modifier.clip(RoundedCornerShape(10.dp)).background(colors.surfaceVariant)) {
-        image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-    }
-}
-
-private fun LazyListScope.savedRows(m: SaverModel, rows: List<Saved>) {
-    items(rows, key = { it.uri.toString() }) { item ->
-        var menu by remember { mutableStateOf(false) }
-        val context = LocalContext.current
-        Row(Modifier.fillMaxWidth().clickable { m.player = item.uri }.padding(vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Thumb(item, Modifier.width(116.dp).height(70.dp))
-            Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Text(item.quality + " · " + duration(item.duration), color = secondary, fontSize = 14.sp)
-            }
-            Box {
-                IconButton({ menu = true }, Modifier.semantics { contentDescription = "更多" }) {
-                    Glyph(more, tint = secondary)
+        if (m.error.isNotBlank()) Text(m.error, Modifier.padding(bottom = 10.dp), color = colors.error)
+        if (m.busy) {
+            Status(m)
+        } else {
+            if (post is Video) {
+                Primary("保存无水印视频", download) { m.start(post) }
+            } else if (album != null) {
+                if (m.failed.isNotEmpty()) {
+                    Primary("重试未保存的 " + m.failed.size + " 张", download) { m.savePhotos(album, m.failed) }
+                } else {
+                    Primary("保存当前图片", download) { m.savePhotos(album, listOf(pager.currentPage)) }
                 }
-                DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem({ Text("播放视频") }, onClick = { menu = false; m.player = item.uri })
-                    DropdownMenuItem({ Text("分享视频") }, onClick = {
-                        menu = false
-                        val share = Intent(Intent.ACTION_SEND).setType("video/mp4")
-                            .putExtra(Intent.EXTRA_STREAM, item.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        context.startActivity(Intent.createChooser(share, "分享视频"))
-                    })
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (album != null && count > 1) {
+                    TextButton({ m.savePhotos(album, album.photos.indices.toList()) }, Modifier.weight(1f)) {
+                        Glyph(photo, 20)
+                        Text(" 保存全部 $count 张", fontSize = 16.sp)
+                    }
+                    VerticalDivider(Modifier.height(20.dp))
+                }
+                if (post is Video && post.cover != null) {
+                    TextButton({ m.saveCover(post.cover) }, Modifier.weight(1f)) {
+                        Glyph(photo, 20, secondary)
+                        Text(" 保存封面", color = secondary, fontSize = 16.sp)
+                    }
+                    VerticalDivider(Modifier.height(20.dp))
+                }
+                TextButton({
+                    clipboard.setPrimaryClip(ClipData.newPlainText("作品文案", post.title))
+                    m.notifyUser("已复制文案")
+                }, Modifier.weight(1f)) {
+                    Glyph(paste, 20, secondary)
+                    Text(" 复制文案", color = secondary, fontSize = 16.sp)
                 }
             }
         }
@@ -357,96 +326,36 @@ private fun LazyListScope.savedRows(m: SaverModel, rows: List<Saved>) {
 }
 
 @Composable
-private fun Downloads(m: SaverModel, modifier: Modifier) {
-    val context = LocalContext.current
-    val current = m.task
-    val done = m.finished
-    val rows = m.history.filter { it.uri != done?.uri }
-    LazyColumn(modifier, contentPadding = PaddingValues(18.dp, 22.dp, 18.dp, 24.dp)) {
-        item {
-            Heading("下载", size = 34)
-            Spacer(Modifier.height(28.dp))
-        }
-        if (current != null) item {
-            Heading(if (m.paused) "已暂停" else "正在下载")
-            Spacer(Modifier.height(14.dp))
-            Row(Modifier.fillMaxWidth().background(colors.primaryContainer, rounded).padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(current.cover, null, Modifier.size(92.dp).clip(RoundedCornerShape(10.dp)),
-                    contentScale = ContentScale.Crop)
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(current.title, fontWeight = FontWeight.Bold, fontSize = 17.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(current.source.quality + " · " + mb(m.progress.total),
-                                color = secondary, fontSize = 13.sp)
-                        }
-                        IconButton({ m.paused = !m.paused }, Modifier.size(42.dp)
-                            .background(blue, CircleShape).semantics { contentDescription = if (m.paused) "继续" else "暂停" }) {
-                            if (m.paused) Icon(Icons.Rounded.PlayArrow, null, tint = Color.White)
-                            else Glyph(pause, 22, Color.White)
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    val p = m.progress
-                    val fraction = if (p.total > 0) (p.bytes.toFloat() / p.total).coerceIn(0f, 1f) else 0f
-                    if (p.total > 0) LinearProgressIndicator({ fraction }, Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
-                        color = blue, trackColor = colors.primary.copy(alpha = .15f))
-                    else LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(if (p.total > 0) (fraction * 100).toInt().toString() + "%" else mb(p.bytes), fontSize = 14.sp)
-                        Text(if (m.paused) "已暂停" else mb(p.speed) + "/s", fontSize = 14.sp)
-                    }
+private fun Status(m: SaverModel) {
+    val p = m.progress
+    val fraction = when {
+        !m.isVideo -> m.count.toFloat() / m.total.coerceAtLeast(1)
+        p.total > 0 -> (p.bytes.toFloat() / p.total).coerceIn(0f, 1f)
+        else -> null
+    }
+    Column(Modifier.fillMaxWidth().background(colors.primaryContainer, rounded).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                val label = if (m.paused) "已暂停" else "正在下载"
+                Text(if (m.isVideo) label else "正在保存图片  ${m.count} / ${m.total}", fontWeight = FontWeight.Bold)
+                if (m.isVideo) {
+                    val speed = if (m.paused) "" else "   ·   " + mb(p.speed) + "/s"
+                    Text(mb(p.bytes) + speed + "   ·   ${p.connections} 路", color = secondary, fontSize = 14.sp)
                 }
             }
+            if (m.isVideo) IconButton({ m.paused = !m.paused }, Modifier.background(blue, CircleShape)
+                .semantics { contentDescription = if (m.paused) "继续" else "暂停" }) {
+                if (m.paused) Icon(Icons.Rounded.PlayArrow, null, tint = Color.White)
+                else Glyph(pause, 22, Color.White)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (fraction != null) LinearProgressIndicator({ fraction }, Modifier.fillMaxWidth().height(7.dp)
+            .clip(CircleShape), color = blue, trackColor = colors.primary.copy(alpha = .15f))
+        else LinearProgressIndicator(Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(fraction?.let { (it * 100).toInt().toString() + "%" }.orEmpty(), Modifier.weight(1f))
             TextButton({ m.cancel() }) { Text("取消下载") }
-        }
-        if (m.failure.isNotEmpty()) item {
-            Text(m.failure, color = colors.error)
-            TextButton({ m.page = Screen.Home; m.parse() }) { Text("重新解析") }
-        }
-        if (done != null) item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.CheckCircle, null, Modifier.size(30.dp), tint = Color(0xFF15BD89))
-                Heading(" 已保存到相册")
-            }
-            Spacer(Modifier.height(14.dp))
-            Column(Modifier.fillMaxWidth().background(colors.surfaceVariant, rounded).padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Thumb(done, Modifier.size(86.dp))
-                    Column(Modifier.padding(start = 14.dp)) {
-                        Text(done.title, fontWeight = FontWeight.Bold, fontSize = 18.sp,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(done.quality + " · " + mb(done.bytes), color = secondary)
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button({ m.player = done.uri }, Modifier.weight(1f), shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(blue, Color.White)) { Text("播放视频") }
-                    OutlinedButton({
-                        val gallery = Intent(Intent.ACTION_VIEW).setDataAndType(done.uri, "video/mp4")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        runCatching { context.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY)) }
-                            .recoverCatching { context.startActivity(gallery) }
-                            .onFailure { m.notifyUser("请到相册的「轻存」目录查看") }
-                    }, Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) { Text("打开相册") }
-                }
-            }
-            Spacer(Modifier.height(22.dp))
-        }
-        if (rows.isNotEmpty()) {
-            item { Heading(if (done != null) "历史记录" else "已保存", modifier = Modifier.padding(vertical = 10.dp)) }
-            savedRows(m, rows)
-        } else if (done == null && current == null && m.failure.isEmpty()) item {
-            Column(Modifier.fillMaxWidth().padding(top = 92.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Glyph(download, 54, colors.outlineVariant)
-                Spacer(Modifier.height(14.dp))
-                Text("还没有保存的视频", color = secondary)
-                TextButton({ m.page = Screen.Home }) { Text("去粘贴链接") }
-            }
         }
     }
 }

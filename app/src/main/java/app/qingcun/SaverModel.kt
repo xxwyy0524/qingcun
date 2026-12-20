@@ -9,29 +9,24 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import java.io.IOException
 
-enum class Screen { Home, Details, Downloads }
-
 class SaverModel(private val app: Application) : AndroidViewModel(app) {
     private val library = Library(app.contentResolver)
     private val settings = app.getSharedPreferences("settings", 0)
     var mode by mutableIntStateOf(settings.getInt("theme", 0))
-    var page by mutableStateOf(Screen.Home)
     var text by mutableStateOf("")
     var loading by mutableStateOf(false)
-    var coverBusy by mutableStateOf(false)
-    var details by mutableStateOf<Video?>(null)
+    var details by mutableStateOf<Post?>(null)
     var error by mutableStateOf("")
-    var history by mutableStateOf<List<Saved>>(emptyList())
     var player by mutableStateOf<Uri?>(null)
-    var task by mutableStateOf<Video?>(null)
-    var finished by mutableStateOf<Saved?>(null)
+    var busy by mutableStateOf(false)
     var progress by mutableStateOf(Progress())
     var paused by mutableStateOf(false)
-    var failure by mutableStateOf("")
-    var duplicate by mutableStateOf(false)
+    var isVideo by mutableStateOf(false)
+    var count by mutableIntStateOf(0)
+    var total by mutableIntStateOf(0)
+    var failed by mutableStateOf<List<Int>>(emptyList())
     private var parsing: Job? = null
     private var saving: Job? = null
-    private var querying: Job? = null
 
     fun notifyUser(s: String) = Toast.makeText(app, s, Toast.LENGTH_SHORT).show()
     fun theme(value: Int) {
@@ -39,24 +34,16 @@ class SaverModel(private val app: Application) : AndroidViewModel(app) {
         settings.edit().putInt("theme", value).apply()
     }
 
-    fun refresh() {
-        querying?.cancel()
-        querying = viewModelScope.launch {
-            try {
-                history = withContext(Dispatchers.IO) { library.history() }
-                if (history.none { it.uri == finished?.uri }) finished = null
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { notifyUser("暂时无法读取保存记录") }
-        }
-    }
-
     fun accept(value: String) {
+        if (busy) {
+            notifyUser("请先完成或取消当前下载")
+            return
+        }
         parsing?.cancel()
         loading = false
         player = null
-        duplicate = false
-        failure = ""
-        page = Screen.Home
+        details = null
+        failed = emptyList()
         error = ""
         text = value.take(16384)
     }
@@ -64,69 +51,88 @@ class SaverModel(private val app: Application) : AndroidViewModel(app) {
     private fun explain(e: Exception) = when (e) {
         is Problem -> e.message.orEmpty()
         is IOException -> "连接或写入失败，请检查网络和可用空间后重试"
-        else -> "暂时无法处理此视频，请检查分享链接或稍后重试"
+        else -> "暂时无法处理，请检查分享链接或稍后重试"
     }
 
     fun parse() {
-        if (loading) return
+        if (loading || busy) return
         val input = text
         error = ""
         loading = true
         parsing = viewModelScope.launch {
             try {
                 details = withContext(Dispatchers.IO) { Douyin.resolve(input) }
-                page = Screen.Details
+                text = ""
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = explain(e) }
             finally { if (isActive) loading = false }
         }
     }
 
-    fun saveCover() {
-        val video = details ?: return
-        if (coverBusy) return
-        coverBusy = true
-        viewModelScope.launch {
+    private fun launchSave(video: Boolean, action: suspend () -> String) {
+        if (busy) return
+        busy = true
+        isVideo = video
+        paused = false
+        error = ""
+        count = 0
+        failed = emptyList()
+        saving = viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { library.cover(video) }
-                notifyUser("封面已保存到相册")
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { notifyUser(explain(e)) }
-            finally { coverBusy = false }
+                val message = action()
+                notifyUser(message)
+                if (video) details = null
+            } catch (e: CancellationException) {
+                notifyUser(if (!video && count > 0) "下载已取消，已保存 $count 张" else "下载已取消")
+                throw e
+            } catch (e: Exception) { error = explain(e) }
+            finally {
+                paused = false
+                busy = false
+                saving = null
+            }
         }
     }
 
-    fun start(confirm: Boolean = false) {
-        if (task != null) {
-            page = Screen.Downloads
-            return
+    fun start(video: Video) {
+        progress = Progress(total = video.source.size)
+        launchSave(true) {
+            withContext(Dispatchers.IO) { library.download(video, { paused }) { progress = it } }
+            "视频已保存至相册 · 轻存"
         }
-        val video = details ?: return
-        val source = video.source
-        if (!confirm && history.any { it.id == video.id && it.quality == source.quality }) {
-            duplicate = true
-            return
+    }
+
+    fun saveCover(url: String) {
+        total = 1
+        launchSave(false) {
+            withContext(Dispatchers.IO) { library.picture(Photo(listOf(url)), "封面_" + System.currentTimeMillis()) }
+            "封面已保存至相册 · 轻存"
         }
-        duplicate = false
-        page = Screen.Downloads
-        task = video
-        progress = Progress(total = source.size)
-        finished = null
-        failure = ""
-        paused = false
-        querying?.cancel()
-        saving = viewModelScope.launch {
-            try {
-                finished = withContext(Dispatchers.IO) {
-                    library.download(video, { paused }) { progress = it }
+    }
+
+    fun savePhotos(album: Album, indices: List<Int>) {
+        total = indices.size
+        launchSave(false) {
+            val stamp = System.currentTimeMillis()
+            val missing = mutableListOf<Int>()
+            // A small batch bounds memory and avoids dozens of simultaneous CDN requests.
+            for (batch in indices.chunked(3)) {
+                coroutineScope {
+                    batch.map { index ->
+                        async {
+                            val name = "轻存_" + stamp + "_" + (index + 1).toString().padStart(3, '0')
+                            try {
+                                withContext(Dispatchers.IO) { library.picture(album.photos[index], name) }
+                                count++
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { missing.add(index) }
+                        }
+                    }.awaitAll()
                 }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { failure = explain(e) }
-            finally {
-                task = null
-                paused = false
-                refresh()
             }
+            failed = missing.sorted()
+            if (missing.isNotEmpty()) error = "已保存 $count 张，另有 " + missing.size + " 张未能保存"
+            if (error.isEmpty()) "已保存 $count 张图片至相册 · 轻存" else error
         }
     }
 
