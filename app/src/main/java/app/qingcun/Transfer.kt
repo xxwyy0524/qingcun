@@ -15,6 +15,7 @@ private const val MIB = 1024L * 1024
 private const val BLOCK = 6 * MIB
 private class RetrySingle : IOException()
 internal class RangeRejected : IOException()
+private class SourceUnavailable(cause: IOException) : IOException(cause.message, cause)
 
 /** Workers write to disjoint offsets in a pending MediaStore file. No part files or merge pass. */
 class Transfer(private val source: Source, private val paused: () -> Boolean,

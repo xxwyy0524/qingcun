@@ -22,7 +22,7 @@ data class Photo(val urls: List<String>)
 data class Album(override val title: String, override val author: String, val photos: List<Photo>) : Post
 data class Video(
     override val title: String, override val author: String, val cover: String?,
-    val duration: Long, val source: Source, val alternatives: List<Source> = emptyList()
+    val duration: Long, val source: Source
 ) : Post
 
 class Problem(message: String) : IOException(message)
@@ -66,7 +66,8 @@ object Douyin {
     }
 
     // Check each redirect before sending a request, including the jump to the video CDN.
-    private val probeClient = client.newBuilder().callTimeout(9, TimeUnit.SECONDS).build()
+    private val probeClient = client.newBuilder().retryOnConnectionFailure(false)
+        .callTimeout(12, TimeUnit.SECONDS).build()
 
     fun open(start: HttpUrl, media: Boolean, range: String? = null, probe: Boolean = false): Response {
         var url = start
@@ -114,25 +115,22 @@ object Douyin {
         val video = item.getAsJsonObject("video") ?: throw Problem("作品没有视频")
         val cover = video.getAsJsonObject("cover")?.getAsJsonArray("url_list")
             ?.firstNotNullOfOrNull { runCatching { checkUrl(it.asString.toHttpUrl(), true).toString() }.getOrNull() }
-        val addresses = buildList {
-            addAll(playbackUrls(video))
-            video.get("bit_rate")?.takeIf { it.isJsonArray }?.asJsonArray
-                ?.filter { it.isJsonObject }?.forEach { addAll(playbackUrls(it.asJsonObject).take(1)) }
-        }.distinct().take(8)
-        val first = addresses.firstOrNull() ?: throw Problem("分享页没有提供可用的播放地址，请重新分享视频")
+        val addresses = playbackUrls(video) + video.get("bit_rate")?.takeIf { it.isJsonArray }?.asJsonArray
+            ?.filter { it.isJsonObject }?.flatMap { playbackUrls(it.asJsonObject) }.orEmpty()
+        val first = addresses.firstOrNull { Renditions.canRequestQuality(it) } ?: addresses.firstOrNull()
+            ?: throw Problem("分享页没有提供可用的播放地址，请重新分享视频")
         return Video(item.string("desc").ifBlank { "抖音视频" }, author, cover,
-            video.get("duration")?.asLong ?: 0, first, addresses.drop(1))
+            video.get("duration")?.asLong ?: 0, Source("分辨率未知", first.toString(), -1))
     }
 
-    private fun playbackUrls(video: JsonObject): List<Source> {
+    private fun playbackUrls(video: JsonObject): List<HttpUrl> {
         val urls = video.get("play_addr")?.takeIf { it.isJsonObject }?.asJsonObject
             ?.get("url_list")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
         return urls.mapNotNull { entry ->
             val address = entry.takeIf { it.isJsonPrimitive }?.asString?.toHttpUrlOrNull() ?: return@mapNotNull null
             val original = try { checkUrl(address, true) } catch (_: Problem) { return@mapNotNull null }
-            val playback = if (original.encodedPath.trimEnd('/') == "/aweme/v1/playwm")
+            if (original.encodedPath.trimEnd('/') == "/aweme/v1/playwm")
                 original.newBuilder().setPathSegment(2, "play").build() else original
-            Source("分辨率未知", playback.toString(), -1)
         }
     }
 
@@ -165,7 +163,7 @@ object Douyin {
         return null
     }
 
-    suspend fun resolve(text: String): Post {
+    fun resolve(text: String): Post {
         val start = link(text)
         val canonical = id(start)?.let {
             if (start.encodedPath.startsWith("/share/video/")) start
@@ -179,6 +177,6 @@ object Douyin {
             parse(body.string(), current)
         }
         if (video !is Video) return video
-        return Renditions.best(video)
+        return Renditions.resolve(video)
     }
 }
