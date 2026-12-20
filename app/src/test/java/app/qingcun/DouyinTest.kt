@@ -10,14 +10,15 @@ import org.junit.Test
 
 class DouyinTest {
     private val id = "7000000000000000123"
+    private val address = "https://aweme.snssdk.com/aweme/v1/playwm/?line=0&ratio=540p&video_id=test%2B1"
     private val item = """{"aweme_id":"$id","desc":"测试 } 标题","author":{"nickname":"测试作者"},
-        "video":{"duration":55000,"play_addr":{"uri":"v01234567890123"},
+        "video":{"duration":55000,"play_addr":{"uri":"v01234567890123","url_list":["$address"]},
         "cover":{"url_list":["https://bad.example/cover","https://p1.douyinpic.com/image"]}}}"""
     private fun html(rows: String) = """<script>window._ROUTER_DATA = {"loaderData":{"layout":null,
         "video_(id)\u002Fpage":{"videoInfoRes":{"item_list":[$rows]}}}};</script>"""
 
     @Test fun pasteShareText() {
-        assertEquals("https://v.douyin.com/A_b-C/", Douyin.link(
+        assertEquals("https://v.douyin.com/A_b-C/?from=123", Douyin.link(
             "1.23 示例 http://v.douyin.com/A_b-C/?from=123，打开抖音观看！").toString())
     }
     @Test fun ids() {
@@ -41,8 +42,25 @@ class DouyinTest {
         assertEquals("测试作者",v.author)
         assertEquals("https://p1.douyinpic.com/image",v.cover)
         assertEquals(55000L,v.duration)
-        assertEquals(listOf("1080P","720P"),v.streams.map { it.quality })
-        assertTrue(v.streams.all { "/play/" in it.url && "playwm" !in it.url })
+        assertEquals(address.replace("/playwm/", "/play/"), v.source.url)
+        assertEquals("540P", v.source.quality)
+    }
+    @Test fun doNotInferOrOverrideRatio() {
+        for (query in listOf("video_id=a", "ratio=origin", "ratio=2160p", "ratio=360p")) {
+            val url = "https://aweme.snssdk.com/aweme/v1/play/?$query"
+            val other = "https://v1.douyinvod.com/file.mp4?ratio=1080p"
+            assertEquals(url, Douyin.parse(html(item.replace(address, "$url\",\"$other")), id).source.url)
+        }
+    }
+    @Test fun directMediaAddressIsUnchanged() {
+        val url = "https://v1.douyinvod.com/a.mp4?token=playwm&key=%2F"
+        assertEquals(url, Douyin.parse(html(item.replace(address, url)), id).source.url)
+        assertEquals("链接画质", Douyin.parse(html(item.replace(address, url)), id).source.quality)
+    }
+    @Test fun noFallbackToSynthesizedPlayback() {
+        for (url in listOf("", "https://bad.example/file.mp4")) {
+            assertThrows(Problem::class.java) { Douyin.parse(html(item.replace(address, url)), id) }
+        }
     }
     @Test fun refuseMissingItemsOrWrongVideo() {
         for (page in listOf(html(""), html(item.replace(id, "123")), "<html></html>"))

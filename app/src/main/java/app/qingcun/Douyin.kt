@@ -4,19 +4,18 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 
 data class Source(val quality: String, val url: String, val size: Long)
 data class Video(
     val id: String, val title: String, val author: String, val cover: String?,
-    val duration: Long, val streams: List<Source>
+    val duration: Long, val source: Source
 )
 
 class Problem(message: String) : IOException(message)
@@ -54,8 +53,7 @@ object Douyin {
         for (match in links.findAll(text.take(16384))) {
             val url = match.value.trimEnd('.').toHttpUrl().newBuilder().scheme("https").port(443).build()
             if (id(url) != null) return url
-            if (url.host == "v.douyin.com" && short.matches(url.encodedPath))
-                return url.newBuilder().query(null).build()
+            if (url.host == "v.douyin.com" && short.matches(url.encodedPath)) return url
         }
         throw Problem("请粘贴含抖音视频链接的完整分享文案")
     }
@@ -94,18 +92,19 @@ object Douyin {
         val video = item.getAsJsonObject("video") ?: throw Problem("作品没有视频")
         val cover = video.getAsJsonObject("cover")?.getAsJsonArray("url_list")
             ?.firstNotNullOfOrNull { runCatching { checkUrl(it.asString.toHttpUrl(), true).toString() }.getOrNull() }
-        val addr = video.getAsJsonObject("play_addr")
-        val vid = addr.string("uri").takeIf { it.matches(Regex("[a-zA-Z0-9_-]{12,100}")) }
-            ?: throw Problem("没有可用的播放标识")
-        // Request the playback rendition. Never silently use the watermarked share download.
-        val streams = listOf("1080", "720").map {
-            val url = "https://aweme.snssdk.com/aweme/v1/play/".toHttpUrl().newBuilder()
-                .addQueryParameter("ratio", it + "p").addQueryParameter("video_id", vid).build()
-            Source(it + "P", url.toString(), -1)
-        }
+        val address = video.get("play_addr")?.takeIf { it.isJsonObject }?.asJsonObject
+            ?.get("url_list")?.takeIf { it.isJsonArray }?.asJsonArray?.firstOrNull()
+            ?.takeIf { it.isJsonPrimitive }?.asString?.toHttpUrlOrNull()
+            ?: throw Problem("分享页没有提供可用的播放地址，请重新分享视频")
+        // Preserve the page's first rendition and its complete query, including an absent ratio.
+        val original = checkUrl(address, true)
+        val playback = if (original.encodedPath.trimEnd('/') == "/aweme/v1/playwm")
+            original.newBuilder().setPathSegment(2, "play").build() else original
+        val label = original.queryParameter("ratio")?.uppercase()
+            ?.takeIf { it.matches(Regex("[0-9]{2,5}P")) } ?: "链接画质"
         return Video(expected, item.string("desc").ifBlank { "抖音视频" },
             item.getAsJsonObject("author")?.string("nickname").orEmpty(), cover,
-            video.get("duration")?.asLong ?: 0, streams)
+            video.get("duration")?.asLong ?: 0, Source(label, playback.toString(), -1))
     }
 
     private fun JsonObject.string(field: String) = get(field)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
@@ -137,28 +136,23 @@ object Douyin {
         return null
     }
 
-    suspend fun resolve(text: String): Video = coroutineScope {
+    fun resolve(text: String): Video {
         val start = link(text)
-        val canonical = id(start)?.let { (referer + "share/video/" + it + "/?from_ssr=1").toHttpUrl() }
+        val canonical = id(start)?.let {
+            if (start.encodedPath.startsWith("/share/video/")) start
+            else (referer + "share/video/" + it + "/").toHttpUrl().newBuilder()
+                .encodedQuery(start.encodedQuery).setQueryParameter("from_ssr", "1").build()
+        }
         val video = open(canonical ?: start, false).use {
             val current = id(it.request.url) ?: throw Problem("短链已失效，或分享的不是视频")
             val body = it.body ?: throw Problem("分享页返回空内容")
             if (body.source().request(3L * 1024 * 1024)) throw Problem("分享页内容过大")
             parse(body.string(), current)
         }
-        val probes = video.streams.map { source -> async {
-            try {
-                open(source.url.toHttpUrl(), true, "bytes=0-262143").use {
-                    val size = verifyVideo(it)
-                    val actual = quality(it.peekBody(262144).bytes())
-                    source.copy(quality = actual ?: source.quality, url = it.request.url.toString(), size = size)
-                }
-            } catch (_: IOException) { null }
-        } }
-        val sources = probes.mapNotNull { it.await() }.sortedByDescending { it.size }
-            .distinctBy { if (it.size > 0) it.size else it.url }.distinctBy { it.quality }
-            .sortedByDescending { it.quality.dropLast(1).toInt() }
-        if (sources.isEmpty()) throw Problem("暂时没有可用的无平台水印播放源，请稍后再试")
-        video.copy(streams = sources)
+        return open(video.source.url.toHttpUrl(), true, "bytes=0-262143").use {
+            val size = verifyVideo(it)
+            val actual = quality(it.peekBody(262144).bytes())
+            video.copy(source = Source(actual ?: video.source.quality, it.request.url.toString(), size))
+        }
     }
 }

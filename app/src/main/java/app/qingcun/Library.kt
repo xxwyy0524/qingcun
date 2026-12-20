@@ -87,7 +87,8 @@ class Library(private val resolver: ContentResolver) {
         }
     }
 
-    suspend fun download(video: Video, source: Source, paused: () -> Boolean, report: (Progress) -> Unit): Saved {
+    suspend fun download(video: Video, paused: () -> Boolean, report: (Progress) -> Unit): Saved {
+        val source = video.source
         val title = video.title.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]+"""), " ").trim().take(42)
         val name = "轻存_" + video.id + "_" + source.quality + "_" + title + ".mp4"
         var bytes = 0L

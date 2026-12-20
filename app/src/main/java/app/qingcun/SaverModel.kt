@@ -10,7 +10,6 @@ import kotlinx.coroutines.*
 import java.io.IOException
 
 enum class Screen { Home, Details, Downloads }
-data class Task(val video: Video, val source: Source)
 
 class SaverModel(private val app: Application) : AndroidViewModel(app) {
     private val library = Library(app.contentResolver)
@@ -21,11 +20,10 @@ class SaverModel(private val app: Application) : AndroidViewModel(app) {
     var loading by mutableStateOf(false)
     var coverBusy by mutableStateOf(false)
     var details by mutableStateOf<Video?>(null)
-    var selected by mutableIntStateOf(0)
     var error by mutableStateOf("")
     var history by mutableStateOf<List<Saved>>(emptyList())
     var player by mutableStateOf<Uri?>(null)
-    var task by mutableStateOf<Task?>(null)
+    var task by mutableStateOf<Video?>(null)
     var finished by mutableStateOf<Saved?>(null)
     var progress by mutableStateOf(Progress())
     var paused by mutableStateOf(false)
@@ -77,7 +75,6 @@ class SaverModel(private val app: Application) : AndroidViewModel(app) {
         parsing = viewModelScope.launch {
             try {
                 details = withContext(Dispatchers.IO) { Douyin.resolve(input) }
-                selected = 0
                 page = Screen.Details
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = explain(e) }
@@ -105,14 +102,14 @@ class SaverModel(private val app: Application) : AndroidViewModel(app) {
             return
         }
         val video = details ?: return
-        val source = video.streams[selected]
+        val source = video.source
         if (!confirm && history.any { it.id == video.id && it.quality == source.quality }) {
             duplicate = true
             return
         }
         duplicate = false
         page = Screen.Downloads
-        task = Task(video, source)
+        task = video
         progress = Progress(total = source.size)
         finished = null
         failure = ""
@@ -121,7 +118,7 @@ class SaverModel(private val app: Application) : AndroidViewModel(app) {
         saving = viewModelScope.launch {
             try {
                 finished = withContext(Dispatchers.IO) {
-                    library.download(video, source, { paused }) { progress = it }
+                    library.download(video, { paused }) { progress = it }
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { failure = explain(e) }

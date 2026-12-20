@@ -216,7 +216,7 @@ private fun App(m: SaverModel) {
             Text("视频保存至 Movies/轻存\n封面保存至 Pictures/轻存\n\n仅保存自己创作或获准保存的作品。原片内的文字和标志会保留。", color = secondary)
         } }, confirmButton = { TextButton({ settings = false }) { Text("完成") } })
     if (m.duplicate) AlertDialog(onDismissRequest = { m.duplicate = false },
-        title = { Heading("这档画质已经保存过") },
+        title = { Heading("这个视频已经保存过") },
         confirmButton = { TextButton({ m.start(true) }) { Text("再保存一份") } },
         dismissButton = { TextButton({ m.duplicate = false; m.page = Screen.Downloads }) { Text("查看下载") } })
     m.player?.let { Player(it) { m.player = null } }
@@ -278,7 +278,7 @@ private fun Details(m: SaverModel, modifier: Modifier) {
             Heading("视频详情", size = 21)
         }
         Box(Modifier.fillMaxWidth().aspectRatio(4f/3f).clip(rounded).background(Color(0xFF151A25))
-            .clickable { m.player = Uri.parse(video.streams[m.selected].url) }) {
+            .clickable { m.player = Uri.parse(video.source.url) }) {
             AsyncImage(video.cover, "视频封面", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             Icon(Icons.Rounded.PlayArrow, "预览视频", Modifier.align(Alignment.Center).size(62.dp)
                 .background(Color.Black.copy(alpha = .45f), CircleShape)
@@ -291,26 +291,8 @@ private fun Details(m: SaverModel, modifier: Modifier) {
         Text(video.title, fontSize = 23.sp, fontWeight = FontWeight.Bold, lineHeight = 30.sp,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
         Text("@" + video.author, Modifier.padding(top = 4.dp), color = secondary)
-        Spacer(Modifier.height(24.dp))
-        Heading("清晰度", size = 19)
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            video.streams.forEachIndexed { index, source ->
-                val chosen = m.selected == index
-                Row(Modifier.weight(1f).clip(rounded)
-                    .background(if (chosen) colors.primaryContainer else colors.surface)
-                    .border(1.5.dp, if (chosen) colors.primary else colors.outlineVariant, rounded)
-                    .clickable { m.selected = index }.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Heading(source.quality, size = 20)
-                        Text(mb(source.size), color = secondary, fontSize = 14.sp)
-                    }
-                    if (chosen) Icon(Icons.Rounded.CheckCircle, "已选中", tint = colors.primary)
-                    else Box(Modifier.size(21.dp).border(2.dp, colors.outlineVariant, CircleShape))
-                }
-            }
-        }
+        Text(video.source.quality + " · " + mb(video.source.size),
+            Modifier.padding(top = 10.dp), color = secondary, fontSize = 15.sp)
         Spacer(Modifier.height(28.dp))
         Primary(if (m.task != null) "查看当前下载" else "保存无水印视频", download) { m.start() }
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -390,13 +372,13 @@ private fun Downloads(m: SaverModel, modifier: Modifier) {
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth().background(colors.primaryContainer, rounded).padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(current.video.cover, null, Modifier.size(92.dp).clip(RoundedCornerShape(10.dp)),
+                AsyncImage(current.cover, null, Modifier.size(92.dp).clip(RoundedCornerShape(10.dp)),
                     contentScale = ContentScale.Crop)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(current.video.title, fontWeight = FontWeight.Bold, fontSize = 17.sp,
+                            Text(current.title, fontWeight = FontWeight.Bold, fontSize = 17.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(current.source.quality + " · " + mb(m.progress.total),
                                 color = secondary, fontSize = 13.sp)
