@@ -1,0 +1,72 @@
+package app.qingcun
+
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.*
+import org.junit.Test
+
+class DouyinTest {
+    private val id = "7000000000000000123"
+    private val item = """{"aweme_id":"$id","desc":"测试 } 标题","author":{"nickname":"测试作者"},
+        "video":{"duration":55000,"play_addr":{"uri":"v01234567890123"},
+        "cover":{"url_list":["https://bad.example/cover","https://p1.douyinpic.com/image"]}}}"""
+    private fun html(rows: String) = """<script>window._ROUTER_DATA = {"loaderData":{"layout":null,
+        "video_(id)\u002Fpage":{"videoInfoRes":{"item_list":[$rows]}}}};</script>"""
+
+    @Test fun pasteShareText() {
+        assertEquals("https://v.douyin.com/A_b-C/", Douyin.link(
+            "1.23 示例 http://v.douyin.com/A_b-C/?from=123，打开抖音观看！").toString())
+    }
+    @Test fun ids() {
+        for (link in listOf("www.douyin.com/video/$id", "www.iesdouyin.com/share/video/$id/?a=b",
+            "www.douyin.com/?modal_id=$id")) assertEquals(id, Douyin.id(Douyin.link("https://" + link)))
+    }
+    @Test fun rejectInvalidInput() {
+        listOf("不是链接","https://douyin.com.example/video/$id","https://v.douyin.com/",
+            "https://www.douyin.com/note/$id").forEach {
+            assertThrows(Problem::class.java) { Douyin.link(it) }
+        }
+    }
+    @Test fun rejectUntrustedRedirects() {
+        listOf("https://127.0.0.1/","https://notdouyin.com/","http://douyin.com/",
+            "https://douyin.com:8443/", "https://user@douyin.com/", "https://aweme.snssdk.com/")
+            .forEach { assertThrows(Problem::class.java) { Douyin.checkUrl(it.toHttpUrl(), false) } }
+    }
+    @Test fun chooseExactItemAndPlayback() {
+        val v = Douyin.parse(html(item.replace(id, "999") + "," + item), id)
+        assertEquals("测试 } 标题",v.title)
+        assertEquals("测试作者",v.author)
+        assertEquals("https://p1.douyinpic.com/image",v.cover)
+        assertEquals(55000L,v.duration)
+        assertEquals(listOf("1080P","720P"),v.streams.map { it.quality })
+        assertTrue(v.streams.all { "/play/" in it.url && "playwm" !in it.url })
+    }
+    @Test fun refuseMissingItemsOrWrongVideo() {
+        for (page in listOf(html(""), html(item.replace(id, "123")), "<html></html>"))
+            assertThrows(Problem::class.java) { Douyin.parse(page,id) }
+    }
+    @Test fun validateMp4AndSize() {
+        fun response(data: String) = Response.Builder().code(206).message("Partial")
+            .protocol(Protocol.HTTP_1_1).request(Request.Builder().url("https://www.douyin.com/").build())
+            .header("Content-Range","bytes 0-11/123456").body(data.toResponseBody()).build()
+        response("0000ftypisom").use {
+            assertEquals(123456L, Douyin.verifyVideo(it))
+            assertEquals("0000ftypisom",it.body!!.string())
+        }
+        response("<html>error</html>").use { assertThrows(Problem::class.java) { Douyin.verifyVideo(it) } }
+    }
+    @Test fun checkActualResolutionAfterAudioTrack() {
+        val bytes = java.nio.ByteBuffer.allocate(184)
+        for (offset in listOf(0, 92)) {
+            bytes.putInt(offset, 92)
+            bytes.putInt(offset + 4, 0x746b6864)
+        }
+        bytes.putInt(176, 720 shl 16)
+        bytes.putInt(180, 1280 shl 16)
+        assertNull(Douyin.quality(bytes.array().copyOf(183)))
+        assertEquals("720P", Douyin.quality(bytes.array()))
+    }
+}
