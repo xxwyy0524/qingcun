@@ -36,6 +36,51 @@ class DouyinTest {
             "https://douyin.com:8443/", "https://user@douyin.com/", "https://aweme.snssdk.com/")
             .forEach { assertThrows(Problem::class.java) { Douyin.checkUrl(it.toHttpUrl(), false) } }
     }
+    @Test fun alternateShareAndMediaDomainsHaveSeparateScopes() {
+        val page = "https://www.iesdouyin.net/share/video/$id/".toHttpUrl()
+        assertEquals(page, Douyin.checkUrl(page, false))
+        for (host in listOf("v3.idouyinvod.com", "v9.douyincdn.com", "p1.idouyinpic.com",
+            "v6.ixiguavideo.com", "v3-dy.ixigua.com")) {
+            val url = "https://$host/video/a?sig=a%2Fb".toHttpUrl()
+            assertEquals(url, Douyin.checkUrl(url, true))
+            assertThrows(Problem::class.java) { Douyin.checkUrl(url, false) }
+        }
+    }
+    @Test fun rejectLookalikesCredentialsAndNonstandardPortsForMedia() {
+        for (raw in listOf("https://idouyinvod.com.invalid/", "https://notdouyincdn.com/",
+            "https://127.0.0.1/", "https://[::1]/", "http://v1.idouyinvod.com/",
+            "https://v1.douyincdn.com:8443/", "https://name:pass@v1.idouyinvod.com/")) {
+            assertThrows(Problem::class.java) { Douyin.checkUrl(raw.toHttpUrl(), true) }
+        }
+    }
+    @Test fun alternateSignedVideoSurvivesParsing() {
+        val signed = "https://v1.idouyinvod.com/video/test?sig=a%2Bb&key=%2F"
+        assertEquals(signed, (Douyin.parse(html(item.replace(address, signed)), id) as Video).source.url)
+    }
+    @Test fun onlyReportRejectedSourceWhenNoAllowedCandidateRemains() {
+        val bad = "https://unknown.invalid/private?sig=secret"
+        val error = assertThrows(Problem::class.java) { Douyin.parse(html(item.replace(address, bad)), id) }
+        assertEquals("媒体地址被拦截（域名不受支持）\nunknown.invalid", error.message)
+        val urls = "$bad\",\"$address"
+        val video = Douyin.parse(html(item.replace(address, urls)), id) as Video
+        assertEquals(address.replace("/playwm/", "/play/"), video.source.url)
+    }
+    @Test fun blockedRedirectIsNeverRequestedAndOnlyReportsStageAndHost() {
+        for (media in listOf(false, true)) {
+            var calls = 0
+            val error = assertThrows(Problem::class.java) {
+                Douyin.followRedirects("https://v.douyin.com/demo/".toHttpUrl(), media, null) { req ->
+                    calls++
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(302).message("Found")
+                        .header("Location", "https://unknown.invalid/private?sig=secret")
+                        .body("".toResponseBody()).build()
+                }
+            }
+            assertEquals(1, calls)
+            val stage = if (media) "媒体跳转" else "分享页跳转"
+            assertEquals(stage + "被拦截（域名不受支持）\nunknown.invalid", error.message)
+        }
+    }
     @Test fun chooseExactItemAndPlayback() {
         val v = Douyin.parse(html(item.replace(id, "999") + "," + item), id) as Video
         assertEquals("测试 } 标题",v.title)

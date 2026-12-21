@@ -54,6 +54,29 @@ class RenditionsTest {
         assertEquals("1080P", result.source.quality)
     }
 
+    @Test fun mobileRedirectChainKeepsRangeSignatureAndOneQualityRequest() {
+        val mirror = "https://v3.idouyinvod.com/video/a?sig=a%2Bb&key=%2F"
+        val requests = mutableListOf<Request>()
+        val result = Renditions.resolve(video(endpoint)) { url ->
+            Douyin.followRedirects(url, true, "bytes=0-1048575") { req ->
+                requests.add(req)
+                when (requests.size) {
+                    1, 2 -> Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                        .code(302).message("Found").body("".toResponseBody())
+                        .header("Location", if (requests.size == 1) "http://v9.douyincdn.com/a" else mirror)
+                        .build()
+                    else -> response(1080).newBuilder().request(req).build()
+                }
+            }
+        }
+        assertEquals(listOf("aweme.snssdk.com", "v9.douyincdn.com", "v3.idouyinvod.com"),
+            requests.map { it.url.host })
+        assertTrue(requests.all { it.url.isHttps && it.header("Range") == "bytes=0-1048575" })
+        assertEquals(listOf("4k"), requests.flatMap { it.url.queryParameterValues("ratio") })
+        assertEquals(mirror, result.source.url)
+        assertEquals("1080P", result.source.quality)
+    }
+
     @Test fun noExtraReadOrGuessedQualityForMissingTrackHeader() {
         var calls = 0
         val result = Renditions.resolve(video(endpoint)) { calls++; response(null, 1048576) }

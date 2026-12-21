@@ -37,18 +37,27 @@ object Douyin {
                 .header("Referer", referer).header("Accept-Encoding", "identity").build())
         }.build()
 
-    private val links = Regex("""(?i)https?://(?:(?:www|v|m|www-h5)\.)?(?:douyin|iesdouyin)\.com/[a-z0-9_./?%&=+~-]*""")
+    private val links = Regex("""(?i)https?://(?:(?:www|v|m|www-h5)\.)?(?:douyin\.com|iesdouyin\.(?:com|net))/[a-z0-9_./?%&=+~-]*""")
     private val idPath = Regex("""^/(?:share/)?(?:video|note|slides)/(\d{15,21})/?$""")
     private val short = Regex("""^/[a-zA-Z0-9_-]{3,64}/?$""")
-    private val shareHosts = listOf("douyin.com", "iesdouyin.com")
-    private val mediaHosts = shareHosts + listOf("snssdk.com", "douyinvod.com", "douyinpic.com",
-        "byteimg.com", "bytecdn.cn", "amemv.com", "zjcdn.com", "bytev.com", "pstatp.com")
+    private val shareHosts = listOf("douyin.com", "iesdouyin.com", "iesdouyin.net")
+    // Network-dependent media mirrors must never become trusted share pages.
+    private val mediaHosts = shareHosts + listOf(
+        "douyinvod.com", "idouyinvod.com", "douyincdn.com", "douyinpic.com", "idouyinpic.com",
+        "douyinstatic.com", "idouyinstatic.com", "ixiguavideo.com", "ixigua.com",
+        "snssdk.com", "byteimg.com", "bytecdn.cn", "amemv.com", "zjcdn.com", "bytev.com", "pstatp.com")
 
-    fun checkUrl(url: HttpUrl, media: Boolean): HttpUrl {
+    fun checkUrl(url: HttpUrl, media: Boolean, redirect: Boolean = false): HttpUrl {
         val domains = if (media) mediaHosts else shareHosts
-        if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
-            domains.none { url.host == it || url.host.endsWith("." + it) }) throw Problem("链接来源不受支持")
-        return url
+        val reason = when {
+            !url.isHttps -> "需要 HTTPS"
+            url.port != 443 -> "不支持端口 " + url.port
+            url.username.isNotEmpty() || url.password.isNotEmpty() -> "地址包含登录信息"
+            domains.none { url.host == it || url.host.endsWith(".$it") } -> "域名不受支持"
+            else -> return url
+        }
+        val stage = (if (media) "媒体" else "分享页") + (if (redirect) "跳转" else "地址")
+        throw Problem(stage + "被拦截（$reason）\n" + url.host)
     }
 
     fun id(url: HttpUrl): String? = idPath.matchEntire(url.encodedPath)?.groupValues?.get(1)
@@ -70,11 +79,17 @@ object Douyin {
         .callTimeout(12, TimeUnit.SECONDS).build()
 
     fun open(start: HttpUrl, media: Boolean, range: String? = null, probe: Boolean = false): Response {
+        val http = if (probe) probeClient else client
+        return followRedirects(start, media, range) { http.newCall(it).execute() }
+    }
+
+    internal fun followRedirects(start: HttpUrl, media: Boolean, range: String?,
+                                 execute: (Request) -> Response): Response {
         var url = start
-        repeat(7) {
-            val req = Request.Builder().url(checkUrl(url, media))
+        repeat(7) { hop ->
+            val req = Request.Builder().url(checkUrl(url, media, redirect = hop > 0))
             if (range != null) req.header("Range", range)
-            val response = (if (probe) probeClient else client).newCall(req.build()).execute()
+            val response = execute(req.build())
             if (response.isSuccessful) return response
             response.use {
                 if (range != null && it.code in listOf(400, 416, 501)) throw RangeRejected()
@@ -115,10 +130,17 @@ object Douyin {
         val video = item.getAsJsonObject("video") ?: throw Problem("作品没有视频")
         val cover = video.getAsJsonObject("cover")?.getAsJsonArray("url_list")
             ?.firstNotNullOfOrNull { runCatching { checkUrl(it.asString.toHttpUrl(), true).toString() }.getOrNull() }
-        val addresses = playbackUrls(video) + video.get("bit_rate")?.takeIf { it.isJsonArray }?.asJsonArray
-            ?.filter { it.isJsonObject }?.flatMap { playbackUrls(it.asJsonObject) }.orEmpty()
+        var blocked: Problem? = null
+        fun allowedUrls(entry: JsonObject) = playbackUrls(entry).mapNotNull { url ->
+            try { checkUrl(url, true) } catch (e: Problem) {
+                if (blocked == null) blocked = e
+                null
+            }
+        }
+        val addresses = allowedUrls(video) + video.get("bit_rate")?.takeIf { it.isJsonArray }?.asJsonArray
+            ?.filter { it.isJsonObject }?.flatMap { allowedUrls(it.asJsonObject) }.orEmpty()
         val first = addresses.firstOrNull { Renditions.canRequestQuality(it) } ?: addresses.firstOrNull()
-            ?: throw Problem("分享页没有提供可用的播放地址，请重新分享视频")
+            ?: throw (blocked ?: Problem("分享页没有提供可用的播放地址，请重新分享视频"))
         return Video(item.string("desc").ifBlank { "抖音视频" }, author, cover,
             video.get("duration")?.asLong ?: 0, Source("分辨率未知", first.toString(), -1))
     }
@@ -127,8 +149,7 @@ object Douyin {
         val urls = video.get("play_addr")?.takeIf { it.isJsonObject }?.asJsonObject
             ?.get("url_list")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
         return urls.mapNotNull { entry ->
-            val address = entry.takeIf { it.isJsonPrimitive }?.asString?.toHttpUrlOrNull() ?: return@mapNotNull null
-            val original = try { checkUrl(address, true) } catch (_: Problem) { return@mapNotNull null }
+            val original = entry.takeIf { it.isJsonPrimitive }?.asString?.toHttpUrlOrNull() ?: return@mapNotNull null
             if (original.encodedPath.trimEnd('/') == "/aweme/v1/playwm")
                 original.newBuilder().setPathSegment(2, "play").build() else original
         }
